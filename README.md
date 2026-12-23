@@ -1,6 +1,18 @@
+# aha.shots
+
+Photographer site for aha.shots. Open `index.html` through a local server:
+
+```bash
+python3 -m http.server 4173
+```
+
+Then visit `http://127.0.0.1:4173/`.
+
+The gallery uses the photographs supplied for the site. Instagram: https://www.instagram.com/aha.shots/
+
 # Apple Design Skill
 
-This repository contains the **apple-design** skill by Emil Kowalski.
+This repository also contains the **apple-design** skill by Emil Kowalski.
 
 Source: https://github.com/emilkowalski/skills/tree/main/skills/apple-design
 

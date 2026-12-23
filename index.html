@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>aha.shots</title>
+    <meta name="description" content="aha.shots" />
+    <link rel="preload" href="fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/instrument-serif.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="media/intro-poster.jpg" as="image" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="is-intro">
+    <a class="skip-link" href="#gallery">Skip to photographs</a>
+
+    <div class="intro" id="intro" role="dialog" aria-label="aha.shots intro">
+      <p class="intro-mark">aha.shots</p>
+      <div class="intro-stage">
+        <video
+          id="intro-video"
+          class="intro-video"
+          poster="media/intro-poster.jpg"
+          muted
+          playsinline
+          preload="auto"
+          aria-label="Camera assembling"
+        >
+          <source src="media/intro.mp4" type="video/mp4" />
+        </video>
+      </div>
+      <div class="intro-actions">
+        <button type="button" class="text-btn" id="intro-sound" aria-pressed="false">Sound off</button>
+        <button type="button" class="text-btn" id="intro-skip">Enter</button>
+      </div>
+    </div>
+
+    <header class="site-header" id="site-header">
+      <a class="wordmark" href="#top">aha.shots</a>
+      <a class="header-link" href="https://www.instagram.com/aha.shots/" rel="noopener noreferrer">Instagram</a>
+    </header>
+
+    <main id="top">
+      <section class="gallery" id="gallery" aria-label="Photographs">
+        <div class="gallery-grid" id="gallery-grid"></div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span>aha.shots</span>
+      <a href="https://www.instagram.com/aha.shots/" rel="noopener noreferrer">instagram.com/aha.shots</a>
+    </footer>
+
+    <div class="viewer" id="viewer" hidden>
+      <div class="viewer-bar">
+        <p class="viewer-count" id="viewer-count"></p>
+        <button type="button" class="text-btn viewer-close" id="viewer-close">Close</button>
+      </div>
+      <div class="viewer-stage" id="viewer-stage">
+        <button type="button" class="viewer-nav viewer-prev" id="viewer-prev" aria-label="Previous photograph">‹</button>
+        <div class="viewer-flow" id="viewer-flow"></div>
+        <button type="button" class="viewer-nav viewer-next" id="viewer-next" aria-label="Next photograph">›</button>
+      </div>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>
