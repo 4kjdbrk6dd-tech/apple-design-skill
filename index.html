@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>aha.shots</title>
     <meta name="description" content="aha.shots" />
     <link rel="preload" href="fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin />
@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body class="is-intro">
-    <a class="skip-link" href="#gallery">Skip to photographs</a>
+    <a class="skip-link" href="#wall">Skip to photographs</a>
 
     <div class="intro" id="intro" role="dialog" aria-label="aha.shots intro">
       <p class="intro-mark">aha.shots</p>
@@ -34,21 +34,18 @@
       </div>
     </div>
 
+    <div class="wheel-stage" id="wheel-stage" hidden aria-hidden="true">
+      <div class="wheel" id="wheel"></div>
+    </div>
+
     <header class="site-header" id="site-header">
       <a class="wordmark" href="#top">aha.shots</a>
       <a class="header-link" href="https://www.instagram.com/aha.shots/" rel="noopener noreferrer">Instagram</a>
     </header>
 
     <main id="top">
-      <section class="gallery" id="gallery" aria-label="Photographs">
-        <div class="gallery-grid" id="gallery-grid"></div>
-      </section>
+      <section class="wall" id="wall" aria-label="Photographs" tabindex="0"></section>
     </main>
-
-    <footer class="site-footer">
-      <span>aha.shots</span>
-      <a href="https://www.instagram.com/aha.shots/" rel="noopener noreferrer">instagram.com/aha.shots</a>
-    </footer>
 
     <div class="viewer" id="viewer" hidden>
       <div class="viewer-bar">
