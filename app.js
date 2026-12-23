@@ -96,9 +96,24 @@ let velY = 0;
 let wallFrame = 0;
 let lastWallTime = 0;
 let spinAngle = 0;
-let spinSpeed = 18;
+let spinSpeed = 0;
 let wheelFrame = 0;
 let exploding = false;
+let wheelPhase = "idle";
+let phaseStarted = 0;
+let lastWheelTime = 0;
+let settleLayer = null;
+let settleCards = [];
+let openFromAngle = 0;
+let openToAngle = 0;
+let openFromRadius = 1;
+let openFromTilt = -16;
+let openFromScale = 1;
+let openFromFace = 0;
+let wheelFace = 0;
+let wheelRadiusScale = 1;
+let wheelTilt = -16;
+let wheelCardScale = 1;
 const tiles = new Map();
 const thumbLoads = new Map();
 
@@ -124,6 +139,7 @@ function loadThumb(id) {
 }
 
 function showTilePhoto(tile, photo) {
+  tile.dataset.id = photo.id;
   if (tile.dataset.shown === photo.id) return;
   tile.dataset.pending = photo.id;
   loadThumb(photo.id).then(() => {
@@ -256,119 +272,703 @@ function kickWall() {
 function revealWall() {
   wallReady = true;
   wall.style.opacity = "1";
-  document.body.classList.remove("is-intro", "is-wheel");
+  wall.classList.remove("is-awaiting", "is-filling");
+  document.body.classList.remove("is-intro", "is-wheel", "is-arriving");
   document.body.classList.add("is-wall", "is-ready");
   layoutWall();
   wall.focus({ preventScroll: true });
 }
 
-function buildWheel() {
+function easeOut(t) {
+  const x = Math.min(1, Math.max(0, t));
+  return 1 - (1 - x) ** 3;
+}
+
+function easeInOut(t) {
+  const x = Math.min(1, Math.max(0, t));
+  return x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
+}
+
+function adj3(m) {
+  return [
+    m[4] * m[8] - m[5] * m[7],
+    m[2] * m[7] - m[1] * m[8],
+    m[1] * m[5] - m[2] * m[4],
+    m[5] * m[6] - m[3] * m[8],
+    m[0] * m[8] - m[2] * m[6],
+    m[2] * m[3] - m[0] * m[5],
+    m[3] * m[7] - m[4] * m[6],
+    m[1] * m[6] - m[0] * m[7],
+    m[0] * m[4] - m[1] * m[3],
+  ];
+}
+
+function multmm(a, b) {
+  const out = new Array(9);
+  for (let i = 0; i < 3; i += 1) {
+    for (let j = 0; j < 3; j += 1) {
+      let sum = 0;
+      for (let k = 0; k < 3; k += 1) sum += a[3 * i + k] * b[3 * k + j];
+      out[3 * i + j] = sum;
+    }
+  }
+  return out;
+}
+
+function multmv(m, v) {
+  return [
+    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+    m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+  ];
+}
+
+function basisToPoints(x1, y1, x2, y2, x3, y3, x4, y4) {
+  const m = [x1, x2, x3, y1, y2, y3, 1, 1, 1];
+  const v = multmv(adj3(m), [x4, y4, 1]);
+  return multmm(m, [v[0], 0, 0, 0, v[1], 0, 0, 0, v[2]]);
+}
+
+function quadMatrix(width, height, quad) {
+  const source = basisToPoints(0, 0, width, 0, width, height, 0, height);
+  const dest = basisToPoints(quad[0].x, quad[0].y, quad[1].x, quad[1].y, quad[2].x, quad[2].y, quad[3].x, quad[3].y);
+  const transform = multmm(dest, adj3(source));
+  for (let i = 0; i < 9; i += 1) transform[i] /= transform[8];
+  return [
+    transform[0], transform[3], 0, transform[6],
+    transform[1], transform[4], 0, transform[7],
+    0, 0, 1, 0,
+    transform[2], transform[5], 0, transform[8],
+  ];
+}
+
+function cardQuad(card) {
+  const width = card.offsetWidth;
+  const height = card.offsetHeight;
+  const read = () => [[0, 0], [width, 0], [width, height], [0, height]].map(([x, y]) => {
+    const dot = document.createElement("i");
+    dot.style.cssText = `position:absolute;left:${x}px;top:${y}px;width:1px;height:1px;margin:-0.5px 0 0 -0.5px;pointer-events:none;`;
+    card.appendChild(dot);
+    const rect = dot.getBoundingClientRect();
+    dot.remove();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  read();
+  return read();
+}
+
+function rectQuad(x, y, w, h) {
+  return [
+    { x, y },
+    { x: x + w, y },
+    { x: x + w, y: y + h },
+    { x, y: y + h },
+  ];
+}
+
+function lerpQuad(from, to, p) {
+  return from.map((point, index) => ({
+    x: point.x + (to[index].x - point.x) * p,
+    y: point.y + (to[index].y - point.y) * p,
+  }));
+}
+
+function spreadQuad(from, to, travel, grow) {
+  const start = quadBounds(from);
+  const end = quadBounds(to);
+  const cx = window.innerWidth / 2;
+  const cy = window.innerHeight / 2;
+  const ax = start.x + start.w / 2;
+  const ay = start.y + start.h / 2;
+  const bx = end.x + end.w / 2;
+  const by = end.y + end.h / 2;
+  const r0 = Math.hypot(ax - cx, ay - cy);
+  const r1 = Math.hypot(bx - cx, by - cy);
+  let a0 = Math.atan2(ay - cy, ax - cx);
+  let a1 = Math.atan2(by - cy, bx - cx);
+  let delta = a1 - a0;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+  const angle = a0 + delta * travel;
+  const radius = r0 + (r1 - r0) * travel;
+  const width = start.w + (end.w - start.w) * grow;
+  const height = start.h + (end.h - start.h) * grow;
+  return rectQuad(
+    cx + Math.cos(angle) * radius - width / 2,
+    cy + Math.sin(angle) * radius - height / 2,
+    width,
+    height
+  );
+}
+
+function wheelMetrics() {
   const phone = window.innerWidth < 700;
-  const cardW = phone ? Math.min(86, window.innerWidth * 0.22) : Math.min(128, window.innerWidth * 0.09);
-  const cardH = cardW * 1.3;
-  const radius = phone ? Math.min(window.innerWidth * 0.46, 176) : Math.min(window.innerWidth * 0.3, 430);
-  const wheelIds = WALL_ORDER.filter((_, index) => index % 2 === 0);
+  const cardW = phone ? Math.min(78, window.innerWidth * 0.2) : Math.min(118, window.innerWidth * 0.078);
+  const cardH = cardW * 1.28;
+  const radius = phone ? Math.min(window.innerWidth * 0.42, 168) : Math.min(window.innerWidth * 0.28, 400);
+  const count = phone ? 18 : 30;
+  return { cardW, cardH, radius, count, tilt: -16 };
+}
+
+function landingSlots() {
+  const slots = slotRects().filter(slotOnScreen);
+  const seen = new Set();
+  const unique = [];
+  slots.forEach((slot) => {
+    if (seen.has(slot.id)) return;
+    seen.add(slot.id);
+    unique.push(slot);
+  });
+  const cx = window.innerWidth / 2;
+  const cy = window.innerHeight / 2;
+  unique.sort((a, b) => {
+    const angle = (slot) => Math.atan2(slot.x + slot.w / 2 - cx, slot.y + slot.h / 2 - cy);
+    return angle(a) - angle(b);
+  });
+  return unique;
+}
+
+function wheelIds() {
+  const landers = landingSlots().map((slot) => slot.id);
+  const seen = new Set(landers);
+  const extras = WALL_ORDER.filter((id) => !seen.has(id));
+  const base = window.innerWidth < 700 ? 18 : 30;
+  const count = Math.min(WALL_ORDER.length, Math.max(base, landers.length));
+  if (!landers.length) return WALL_ORDER.slice(0, count);
+
+  const ids = [];
+  const extraCount = Math.max(0, count - landers.length);
+  let extraIndex = 0;
+  landers.forEach((id, index) => {
+    ids.push(id);
+    const extrasHere =
+      Math.floor(((index + 1) * extraCount) / landers.length) -
+      Math.floor((index * extraCount) / landers.length);
+    for (let step = 0; step < extrasHere; step += 1) ids.push(extras[extraIndex++]);
+  });
+  while (ids.length < count && extraIndex < extras.length) ids.push(extras[extraIndex++]);
+  return ids;
+}
+
+function buildWheel() {
+  const { cardW, cardH, radius } = wheelMetrics();
+  const ids = wheelIds();
   wheel.replaceChildren();
   wheel.style.transition = "";
   wheel.style.opacity = "1";
   wheel.style.setProperty("--card-w", `${cardW}px`);
   wheel.style.setProperty("--card-h", `${cardH}px`);
-  wheelIds.forEach((id, index) => {
+  ids.forEach((id, index) => {
     const card = document.createElement("div");
     card.className = "wheel-card";
     card.style.setProperty("--card-w", `${cardW}px`);
     card.style.setProperty("--card-h", `${cardH}px`);
-    const angle = (index / wheelIds.length) * 360;
+    const angle = (index / ids.length) * 360;
+    card.dataset.id = id;
     card.dataset.angle = String(angle);
     card.dataset.radius = String(radius);
-    card.style.transform = `rotateY(${angle}deg) translateZ(${radius}px) rotateY(180deg)`;
-    const img = document.createElement("img");
-    img.src = thumbSrc(id);
-    img.alt = "";
-    img.draggable = false;
-    card.appendChild(img);
+    card.style.transform = `rotateY(${angle}deg) translateZ(0px) scale(0.42)`;
+    card.style.opacity = "0";
+    const front = document.createElement("img");
+    front.src = thumbSrc(id);
+    front.alt = "";
+    front.draggable = false;
+    const back = document.createElement("img");
+    back.className = "back";
+    back.src = thumbSrc(id);
+    back.alt = "";
+    back.draggable = false;
+    card.append(front, back);
     wheel.appendChild(card);
   });
 }
 
-function renderWheel() {
-  wheel.style.transform = `rotateX(-18deg) rotateY(${spinAngle}deg)`;
+function openMetrics() {
+  const phone = window.innerWidth < 700;
+  return {
+    radius: phone ? 1.14 : 1.34,
+    tilt: phone ? -9 : -8,
+    scale: 1,
+    face: 0,
+  };
 }
 
-function spinWheel(now, started) {
-  if (!wheelStarted || exploding) return;
-  const t = started || now;
-  const elapsed = now - t;
-  spinSpeed = 16 + Math.min(elapsed / 2800, 1) * 38;
-  spinAngle -= spinSpeed * (1 / 60);
-  renderWheel();
-  if (elapsed < 2800) {
-    wheelFrame = requestAnimationFrame((next) => spinWheel(next, t));
-  } else {
-    explodeWheel();
+function renderWheel(radiusScale, tilt, cardScale, cardOpacity, faceAmount = wheelFace) {
+  const radius = wheelMetrics().radius * radiusScale;
+  wheelFace = faceAmount;
+  wheelRadiusScale = radiusScale;
+  wheelTilt = tilt;
+  wheelCardScale = cardScale;
+  wheel.style.transform = `rotateX(${tilt}deg) rotateY(${spinAngle}deg)`;
+  wheel.querySelectorAll(".wheel-card").forEach((card) => {
+    const angle = Number(card.dataset.angle);
+    card.dataset.radius = String(radius);
+    card.style.transform = `rotateY(${angle}deg) translateZ(${radius}px) scale(${cardScale})`;
+    card.style.opacity = String(cardOpacity);
+  });
+}
+
+function ringPoint(spin, angle, radius, tilt) {
+  const theta = ((spin + angle) * Math.PI) / 180;
+  const tiltRad = (tilt * Math.PI) / 180;
+  const depth = Math.cos(theta) * radius;
+  const persp = window.innerWidth < 700 ? 920 : 1280;
+  const scale = persp / Math.max(240, persp - depth * Math.cos(tiltRad));
+  return {
+    x: window.innerWidth / 2 + Math.sin(theta) * radius * scale,
+    y: window.innerHeight / 2 - Math.sin(tiltRad) * depth * scale,
+    facing: Math.cos(theta),
+  };
+}
+
+function arrivalCost(radiusScale, tilt) {
+  const ids = wheelIds();
+  const radius = wheelMetrics().radius * radiusScale;
+  const slots = landingSlots();
+  let best = Infinity;
+  for (let step = 0; step < 360; step += 6) {
+    let cost = 0;
+    slots.forEach((slot) => {
+      const index = ids.indexOf(slot.id);
+      if (index < 0) {
+        cost += 640;
+        return;
+      }
+      const point = ringPoint(step, (index / ids.length) * 360, radius, tilt);
+      cost += Math.hypot(slot.x + slot.w / 2 - point.x, slot.y + slot.h / 2 - point.y);
+      if (Math.abs(point.facing) < 0.18) cost += 260;
+    });
+    if (cost < best) best = cost;
   }
+  return best;
 }
 
-function explodeWheel() {
-  if (exploding) return;
+function chooseArrival() {
+  const opened = openMetrics();
+  const { cellW, cellH } = metrics();
+  const baseY = -72;
+  const steps = window.innerWidth < 700 ? 5 : 7;
+  let best = { x: 0, y: baseY, cost: Infinity };
+  for (let ix = 0; ix < steps; ix += 1) {
+    for (let iy = 0; iy < steps; iy += 1) {
+      camX = ((ix / (steps - 1)) - 0.5) * cellW;
+      camY = baseY + ((iy / (steps - 1)) - 0.5) * cellH;
+      const cost = arrivalCost(opened.radius, opened.tilt);
+      if (cost < best.cost) best = { x: camX, y: camY, cost };
+    }
+  }
+  camX = best.x;
+  camY = best.y;
+}
+
+function bestSpinTarget() {
+  const slots = landingSlots();
+  const cards = [...wheel.querySelectorAll(".wheel-card")].map((card) => ({
+    id: card.dataset.id,
+    angle: Number(card.dataset.angle),
+  }));
+  const opened = openMetrics();
+  const radius = wheelMetrics().radius * opened.radius;
+  let best = spinAngle - 28;
+  let bestCost = Infinity;
+  for (let step = 0; step <= 360; step += 1.5) {
+    const spin = spinAngle - step;
+    let cost = step * 0.22;
+    let matched = 0;
+    slots.forEach((slot) => {
+      const card = cards.find((item) => item.id === slot.id);
+      if (!card) return;
+      const point = ringPoint(spin, card.angle, radius, opened.tilt);
+      cost += Math.hypot(slot.x + slot.w / 2 - point.x, slot.y + slot.h / 2 - point.y);
+      if (Math.abs(point.facing) < 0.16) cost += 340;
+      matched += 1;
+    });
+    if (matched && cost < bestCost) {
+      bestCost = cost;
+      best = spin;
+    }
+  }
+  return best;
+}
+
+function quadArea(quad) {
+  let area = 0;
+  for (let i = 0; i < 4; i += 1) {
+    const point = quad[i];
+    const next = quad[(i + 1) % 4];
+    area += point.x * next.y - next.x * point.y;
+  }
+  return area / 2;
+}
+
+function quadBounds(quad) {
+  const xs = quad.map((point) => point.x);
+  const ys = quad.map((point) => point.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+
+function openedPhotoQuad(quad) {
+  const bounds = quadBounds(quad);
+  const center = quadCenter(quad);
+  const width = Math.max(28, bounds.w);
+  const height = Math.max(28, bounds.h);
+  const dx = center.x - window.innerWidth / 2;
+  const dy = center.y - window.innerHeight / 2;
+  const dist = Math.hypot(dx, dy) || 1;
+  const push = window.innerWidth < 700 ? 8 : 12;
+  return rectQuad(
+    center.x + (dx / dist) * push - width / 2,
+    center.y + (dy / dist) * push - height / 2,
+    width,
+    height
+  );
+}
+
+function holdPhotoQuad(openQuad, slot) {
+  const bounds = quadBounds(openQuad);
+  return rectQuad(
+    slot.x + slot.w / 2 - bounds.w / 2,
+    slot.y + slot.h / 2 - bounds.h / 2,
+    bounds.w,
+    bounds.h
+  );
+}
+
+function exitPhotoQuad(quad) {
+  const center = quadCenter(quad);
+  const bounds = quadBounds(quad);
+  const dx = center.x - window.innerWidth / 2;
+  const dy = center.y - window.innerHeight / 2;
+  const dist = Math.hypot(dx, dy) || 1;
+  const push = Math.max(window.innerWidth, window.innerHeight) * 0.46;
+  return rectQuad(
+    center.x + (dx / dist) * push - bounds.w / 2,
+    center.y + (dy / dist) * push - bounds.h / 2,
+    bounds.w,
+    bounds.h
+  );
+}
+
+function orientedQuad(quad, area) {
+  return area < 0 ? [quad[1], quad[0], quad[3], quad[2]] : quad;
+}
+
+function slotRects() {
+  const { cellW, cellH, gap } = metrics();
+  const pad = 2;
+  const c0 = Math.floor(camX / cellW) - pad;
+  const r0 = Math.floor(camY / cellH) - pad;
+  const c1 = Math.ceil((camX + window.innerWidth) / cellW) + pad;
+  const r1 = Math.ceil((camY + window.innerHeight) / cellH) + pad;
+  const slots = [];
+  for (let row = r0; row <= r1; row += 1) {
+    for (let col = c0; col <= c1; col += 1) {
+      slots.push({
+        id: photoAt(col, row).id,
+        x: col * cellW - camX + gap / 2,
+        y: row * cellH - camY + gap / 2,
+        w: cellW - gap,
+        h: cellH - gap,
+      });
+    }
+  }
+  return slots;
+}
+
+function quadCenter(quad) {
+  return {
+    x: (quad[0].x + quad[1].x + quad[2].x + quad[3].x) / 4,
+    y: (quad[0].y + quad[1].y + quad[2].y + quad[3].y) / 4,
+  };
+}
+
+function slotOnScreen(slot) {
+  return slot.x < window.innerWidth && slot.y < window.innerHeight && slot.x + slot.w > 0 && slot.y + slot.h > 0;
+}
+
+function beginSettle() {
+  if (wheelPhase === "settling") return;
+  wheelPhase = "settling";
   exploding = true;
-  layoutWall();
-  wall.style.opacity = "0";
+  intro.hidden = true;
+  intro.classList.remove("is-yielding");
+  wheelStage.classList.add("is-opening", "is-settling");
+  renderWheel(wheelRadiusScale, wheelTilt, wheelCardScale, 1, wheelFace);
 
   const cards = [...wheel.querySelectorAll(".wheel-card")];
-  cards.forEach((card, index) => {
-    const angle = Number(card.dataset.angle);
-    const radius = Number(card.dataset.radius);
-    const delay = (index % 6) * 22;
-    card.style.transition = `transform 920ms cubic-bezier(0.22, 1, 0.36, 1) ${delay}ms`;
-    card.style.transform = `rotateY(${angle}deg) translateZ(${radius * 1.62}px) rotateY(180deg)`;
+  const samples = cards.map((card) => {
+    const quad = cardQuad(card);
+    const center = quadCenter(quad);
+    const bounds = quadBounds(quad);
+    return {
+      card,
+      quad,
+      id: card.dataset.id,
+      x: center.x,
+      y: center.y,
+      area: quadArea(quad),
+      span: bounds.w,
+    };
+  });
+  layoutWall();
+  wall.classList.add("is-awaiting");
+  wall.style.opacity = "1";
+
+  const slots = slotRects();
+  const usedCards = new Set();
+  const claimedSlots = new Set();
+  settleLayer = document.createElement("div");
+  settleLayer.className = "settle-layer";
+  settleCards = [];
+
+  function addSettleCard(spec) {
+    const clone = document.createElement("div");
+    clone.className = "settle-card";
+    clone.style.zIndex = String(spec.z);
+    const img = document.createElement("img");
+    img.src = thumbSrc(spec.id);
+    img.alt = "";
+    clone.appendChild(img);
+    settleLayer.appendChild(clone);
+    settleCards.push({ ...spec, el: clone });
+  }
+
+  function cardScore(sample, slot) {
+    const dist = Math.hypot(slot.x + slot.w / 2 - sample.x, slot.y + slot.h / 2 - sample.y);
+    const facePenalty = Math.abs(sample.area) < 400 || sample.span < 10 ? 1200 : 0;
+    return dist + facePenalty;
+  }
+
+  slots.forEach((slot, slotIndex) => {
+    if (!slotOnScreen(slot)) return;
+    let best = null;
+    samples.forEach((sample, sampleIndex) => {
+      if (sample.id !== slot.id || usedCards.has(sampleIndex)) return;
+      const score = cardScore(sample, slot);
+      if (!best || score < best.score) best = { sample, sampleIndex, score };
+    });
+    if (!best || Math.abs(best.sample.area) < 48 || best.sample.span < 6) return;
+    usedCards.add(best.sampleIndex);
+    claimedSlots.add(slotIndex);
+    const startQuad = orientedQuad(best.sample.quad, best.sample.area);
+    const openQuad = openedPhotoQuad(startQuad);
+    addSettleCard({
+      id: slot.id,
+      z: 20 + Math.round(best.sample.y),
+      startW: best.sample.card.offsetWidth,
+      startH: best.sample.card.offsetHeight,
+      endW: slot.w,
+      endH: slot.h,
+      startQuad,
+      openQuad,
+      holdQuad: holdPhotoQuad(openQuad, slot),
+      endQuad: rectQuad(slot.x, slot.y, slot.w, slot.h),
+      fade: false,
+      spawn: false,
+      landed: true,
+    });
   });
 
-  window.setTimeout(() => {
-    wheelStage.classList.add("is-settling");
-    wall.style.transition = "opacity 720ms cubic-bezier(0.22, 1, 0.36, 1)";
-    wall.style.opacity = "1";
-    cards.forEach((card, index) => {
-      const angle = Number(card.dataset.angle);
-      const radius = Number(card.dataset.radius);
-      const delay = (index % 6) * 16;
-      card.style.transition = `transform 780ms cubic-bezier(0.16, 1, 0.3, 1) ${delay}ms, opacity 420ms ease ${delay + 280}ms`;
-      card.style.transform = `rotateY(${angle}deg) translateZ(${radius * 2.35}px) rotateY(180deg)`;
-      card.style.opacity = "0";
+  samples.forEach((sample, sampleIndex) => {
+    if (usedCards.has(sampleIndex)) return;
+    const startQuad = orientedQuad(sample.quad, sample.area);
+    const openQuad = openedPhotoQuad(startQuad);
+    addSettleCard({
+      id: sample.id,
+      z: 2,
+      startW: sample.card.offsetWidth,
+      startH: sample.card.offsetHeight,
+      endW: sample.card.offsetWidth,
+      endH: sample.card.offsetHeight,
+      startQuad,
+      openQuad,
+      exitQuad: exitPhotoQuad(openQuad),
+      endQuad: openQuad,
+      fade: true,
+      spawn: false,
+      landed: false,
     });
-  }, 860);
+  });
 
+  document.body.appendChild(settleLayer);
+  wheel.style.opacity = "0";
+  markSettleTiles();
+  settleCards.forEach((card) => paintSettleCard(card, 0));
+  phaseStarted = performance.now();
+}
+
+function markSettleTiles() {
+  const claimed = settleCards.filter((card) => card.landed).map((card) => card.endQuad[0]);
+  tiles.forEach((tile) => {
+    const rect = tile.getBoundingClientRect();
+    const landing = claimed.some((point) => Math.abs(point.x - rect.left) < 1.5 && Math.abs(point.y - rect.top) < 1.5);
+    tile.classList.toggle("is-landing", landing);
+    tile.classList.toggle("is-emerging", !landing);
+  });
+}
+
+function paintSettleCard(card, p) {
+  if (card.fade) {
+    const unfurl = easeInOut(Math.min(1, p / 0.16));
+    const leave = easeInOut(Math.min(1, Math.max(0, (p - 0.18) / 0.36)));
+    const opened = lerpQuad(card.startQuad, card.openQuad, unfurl);
+    const quad = lerpQuad(opened, card.exitQuad, leave);
+    const width = card.startW;
+    const height = card.startH;
+    const matrix = quadMatrix(Math.max(width, 1), Math.max(height, 1), quad);
+    card.el.style.width = `${width}px`;
+    card.el.style.height = `${height}px`;
+    card.el.style.transform = `matrix3d(${matrix.join(",")})`;
+    card.el.style.opacity = String(1 - leave);
+    card.el.style.zIndex = "2";
+    card.el.style.boxShadow = `0 ${14 - 14 * leave}px ${32 - 18 * leave}px rgba(22, 21, 19, ${0.08 * (1 - leave)})`;
+    return;
+  }
+  const unfurl = easeInOut(Math.min(1, p / 0.16));
+  const travel = easeInOut(Math.min(1, Math.max(0, (p - 0.14) / 0.78)));
+  const opened = lerpQuad(card.startQuad, card.openQuad, unfurl);
+  const quad = travel <= 0 ? opened : spreadQuad(card.openQuad, card.endQuad, travel, travel);
+  const width = travel <= 0 ? card.startW : quadBounds(quad).w;
+  const height = travel <= 0 ? card.startH : quadBounds(quad).h;
+  const matrix = quadMatrix(Math.max(width, 1), Math.max(height, 1), quad);
+  card.el.style.width = `${width}px`;
+  card.el.style.height = `${height}px`;
+  card.el.style.transform = `matrix3d(${matrix.join(",")})`;
+  card.el.style.opacity = "1";
+  card.el.style.zIndex = String(24 + Math.round(quadCenter(quad).y / 6));
+  card.el.style.boxShadow = `0 ${14 - 14 * travel}px ${32 - 24 * travel}px rgba(22, 21, 19, ${0.08 - 0.08 * travel})`;
+}
+
+function revealEmerging(p) {
+  const emerge = easeInOut(Math.max(0, Math.min(1, (p - 0.72) / 0.2)));
+  const seated = p >= 0.92;
+  tiles.forEach((tile) => {
+    if (tile.classList.contains("is-emerging")) tile.style.opacity = String(emerge);
+    if (tile.classList.contains("is-landing")) tile.style.opacity = seated ? "1" : "0";
+  });
+}
+
+function renderSettle(now) {
+  const p = Math.min(1, (now - phaseStarted) / 4000);
+  settleCards.forEach((card) => paintSettleCard(card, p));
+  revealEmerging(p);
+  if (p > 0.86) document.body.classList.add("is-arriving");
+  if (p >= 1) finishSettle();
+}
+
+function finishSettle() {
+  if (wheelPhase === "done") return;
+  wheelPhase = "done";
+  layoutWall();
+  settleCards.forEach((card) => paintSettleCard(card, 1));
+  wall.classList.remove("is-awaiting");
+  wall.classList.add("is-revealing");
+  document.body.classList.add("is-arriving");
+  if (settleLayer) settleLayer.remove();
+  settleLayer = null;
+  settleCards = [];
+  wheelStage.hidden = true;
+  wheelStage.classList.remove("is-leaving", "is-in", "is-settling", "is-opening", "is-solid");
+  tiles.forEach((tile) => {
+    tile.style.opacity = "";
+  });
   window.setTimeout(() => {
-    wheelStage.classList.add("is-leaving");
-    window.setTimeout(() => {
-      wheelStage.hidden = true;
-      wheelStage.classList.remove("is-leaving", "is-in", "is-settling");
-      wall.style.transition = "";
-      revealWall();
-    }, 420);
-  }, 1680);
+    wall.classList.remove("is-revealing", "is-filling");
+    tiles.forEach((tile) => tile.classList.remove("is-landing", "is-emerging"));
+    revealWall();
+  }, 640);
+}
+
+function tickWheel(now) {
+  if (!wheelStarted || wheelPhase === "idle" || wheelPhase === "done") {
+    wheelFrame = 0;
+    return;
+  }
+  const dt = Math.min(32, now - (lastWheelTime || now));
+  lastWheelTime = now;
+
+  if (wheelPhase === "forming") {
+    const local = now - phaseStarted;
+    const p = easeOut((local - 240) / 1560);
+    const fade = easeOut((local - 240) / 720);
+    spinSpeed = 6 + p * 20;
+    spinAngle -= spinSpeed * (dt / 1000);
+    renderWheel(0.16 + 0.84 * p, wheelMetrics().tilt, 0.48 + 0.52 * p, fade, 0);
+    if (local > 980) intro.classList.add("is-yielding");
+    if (local >= 2040) {
+      intro.hidden = true;
+      intro.classList.remove("is-yielding");
+      wheelStage.classList.add("is-solid");
+      wheelPhase = "spinning";
+      phaseStarted = now;
+    }
+  } else if (wheelPhase === "spinning") {
+    spinSpeed = 26;
+    spinAngle -= spinSpeed * (dt / 1000);
+    renderWheel(1, wheelMetrics().tilt, 1, 1, 0);
+    if (now - phaseStarted >= 3200) {
+      wheelPhase = "opening";
+      phaseStarted = now;
+      openFromAngle = spinAngle;
+      openToAngle = bestSpinTarget();
+      openFromRadius = wheelRadiusScale;
+      openFromTilt = wheelTilt;
+      openFromScale = wheelCardScale;
+      openFromFace = wheelFace;
+      wheelStage.classList.add("is-opening");
+    }
+  } else if (wheelPhase === "opening") {
+    const raw = Math.min(1, (now - phaseStarted) / 2400);
+    const turn = easeInOut(raw);
+    const open = easeInOut(raw);
+    const opened = openMetrics();
+    spinSpeed = 26 * (1 - turn);
+    spinAngle = openFromAngle + (openToAngle - openFromAngle) * turn;
+    renderWheel(
+      openFromRadius + (opened.radius - openFromRadius) * open,
+      openFromTilt + (opened.tilt - openFromTilt) * open,
+      openFromScale + (opened.scale - openFromScale) * open,
+      1,
+      openFromFace + (opened.face - openFromFace) * open
+    );
+    if (raw >= 1) beginSettle();
+  } else if (wheelPhase === "settling") {
+    renderSettle(now);
+  }
+
+  if (wheelPhase !== "done") wheelFrame = requestAnimationFrame(tickWheel);
+  else wheelFrame = 0;
 }
 
 function startWheel() {
   if (wheelStarted) return;
   wheelStarted = true;
   introVideo.pause();
-  intro.classList.add("is-leaving");
-  intro.hidden = true;
 
   if (reduceMotion) {
+    intro.hidden = true;
     revealWall();
     return;
   }
 
   document.body.classList.remove("is-intro");
   document.body.classList.add("is-wheel");
+  chooseArrival();
+  layoutWall();
   buildWheel();
   wheelStage.hidden = false;
   wheelStage.classList.add("is-in");
   spinAngle = 0;
-  renderWheel();
-  wheelFrame = requestAnimationFrame((now) => spinWheel(now));
+  spinSpeed = 0;
+  wheelStage.classList.remove("is-solid", "is-opening", "is-settling");
+  wheelFace = 0;
+  renderWheel(0.16, wheelMetrics().tilt, 0.48, 0, 0);
+  wheelPhase = "forming";
+  phaseStarted = performance.now();
+  lastWheelTime = 0;
+  wheelFrame = requestAnimationFrame(tickWheel);
 }
 
 function watchExplosion() {
@@ -385,6 +985,12 @@ function finishIntro() {
   introDone = true;
   introVideo.pause();
   intro.classList.add("is-leaving");
+  wheelPhase = "done";
+  if (wheelFrame) cancelAnimationFrame(wheelFrame);
+  wheelFrame = 0;
+  if (settleLayer) settleLayer.remove();
+  settleLayer = null;
+  settleCards = [];
   document.body.classList.remove("is-intro", "is-wheel");
   window.setTimeout(() => {
     intro.hidden = true;
@@ -628,8 +1234,11 @@ wall.addEventListener(
 );
 
 window.addEventListener("resize", () => {
-  if (wheelStarted && !exploding && !wheelStage.hidden) buildWheel();
-  if (wallReady || exploding) layoutWall();
+  if (wheelStarted && !exploding && !wheelStage.hidden && wheelPhase !== "settling") {
+    buildWheel();
+    if (wheelPhase === "spinning" || wheelPhase === "opening") renderWheel(1, wheelMetrics().tilt, 1, 1);
+  }
+  if (wallReady || (exploding && wheelPhase !== "settling")) layoutWall();
 });
 
 document.addEventListener("keydown", (event) => {
